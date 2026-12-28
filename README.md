@@ -16,8 +16,11 @@ machine.
 |  |
 |---|
 | ![Analytics dashboard overview](https://raw.githubusercontent.com/jasperan/whatsapp-osint/master/assets/analytics-dashboard-overview.jpg) |
-| The analytics dashboard. Filter by contact, scan the weekday/hour heatmap, and review the presence trail. |
+| The analytics dashboard: KPIs over closed sessions, a weekday/hour heatmap, and a leaderboard
+with last-seen evidence and a schedule-regularity score per contact. The still-running session is
+listed, not counted. |
 
+[![PyPI](https://img.shields.io/pypi/v/whatsapp-osint)](https://pypi.org/project/whatsapp-osint/)
 [![CI](https://img.shields.io/github/actions/workflow/status/jasperan/whatsapp-osint/ci.yml?branch=master&label=CI)](https://github.com/jasperan/whatsapp-osint/actions/workflows/ci.yml)
 ![License](https://img.shields.io/badge/license-MIT-blue.svg)
 ![Python](https://img.shields.io/badge/python-3.10%2B-blue)
@@ -46,8 +49,9 @@ When a selector breaks, the XPath candidate lists to update live in
   database.
 - **Private by default**: the database, exports and logs are created
   owner-only (`0600`); nothing leaves your machine.
-- One contact per run. Tracking several contacts means several runs
-  (or terminal tabs).
+- One contact per run. Runs share the saved browser profile, so tracking a
+  second contact in parallel needs its own `data_dir` (and its own WhatsApp
+  login).
 
 ## Installation
 
@@ -79,7 +83,7 @@ What it does:
 If you want a custom location:
 
 ```bash
-PROJECT_DIR=/opt/whatsapp-osint curl -fsSL https://raw.githubusercontent.com/jasperan/whatsapp-osint/master/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/jasperan/whatsapp-osint/master/install.sh | PROJECT_DIR="$HOME/whatsapp-osint" bash
 ```
 
 <details>
