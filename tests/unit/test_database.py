@@ -6,6 +6,25 @@ def db(tmp_path):
     db_path = tmp_path / "test_db.db"
     return Database(db_path=str(db_path))
 
+def test_read_only_database_never_creates_files(tmp_path):
+    """Readers must not leave a private-looking empty database behind."""
+    db_path = tmp_path / "missing" / "victims_logs.db"
+    ro = Database(db_path=str(db_path), read_only=True)
+    # mode=ro on a missing file degrades to empty results, writes nothing.
+    assert ro.get_latest_presence_by_user() == {}
+    assert ro.get_presence_summary() == ({}, {}, [])
+    assert ro.get_presence_history() == []
+    assert not db_path.exists()
+    assert not (tmp_path / "missing").exists()
+
+def test_read_only_database_reads_existing_data(tmp_path):
+    db_path = tmp_path / "test_db.db"
+    Database(db_path=str(db_path)).get_or_create_user("Alice")
+    ro = Database(db_path=str(db_path), read_only=True)
+    with ro._get_connection() as conn:
+        names = [row[0] for row in conn.execute("SELECT user_name FROM Users")]
+    assert names == ["Alice"]
+
 def test_create_tables(db):
     with db._get_connection() as conn:
         c = conn.cursor()

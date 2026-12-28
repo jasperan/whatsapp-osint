@@ -48,6 +48,21 @@ def test_db_to_excel_writes_sessions_and_presence_sheets(tmp_path):
     assert presence_sheet['E2'].value == '2026-08-01 22:00:00'
 
 
+def test_db_to_excel_empty_database_reports_header_only(tmp_path, caplog):
+    """Exporting an empty DB must not claim data was added."""
+    db_path = tmp_path / 'empty.db'
+    Database(db_path=str(db_path))
+    excel_path = tmp_path / 'History_wp.xlsx'
+
+    with caplog.at_level('INFO'):
+        Converter(db_path=str(db_path), excel_file=str(excel_path)).db_to_excel()
+
+    assert excel_path.exists()
+    messages = ' '.join(r.getMessage() for r in caplog.records)
+    assert 'header-only workbook' in messages
+    assert 'All data added' not in messages
+
+
 def test_export_json_writes_sessions_and_presence(tmp_path):
     db_path = tmp_path / 'export.db'
     _seed_db(db_path, tmp_path)

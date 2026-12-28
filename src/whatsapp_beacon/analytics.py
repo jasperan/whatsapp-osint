@@ -82,7 +82,7 @@ class AnalyticsDashboard:
         """
         if not self.db_path.exists():
             return {}, {}, []
-        return Database(str(self.db_path)).get_presence_summary(trail_limit=25)
+        return Database(str(self.db_path), read_only=True).get_presence_summary(trail_limit=25)
 
     @staticmethod
     def _regularity_score(sessions: List[Dict[str, Any]]) -> Optional[int]:

@@ -99,7 +99,9 @@ class Converter:
                     cell.alignment = align
                     cell.value = title
 
-                presence_data = list(reversed(Database(str(self.db_path)).get_presence_history()))
+                presence_data = list(reversed(
+                    Database(str(self.db_path), read_only=True).get_presence_history()
+                ))
 
             for row_idx, data in enumerate(all_data, start=2):
                 _write_text(ws, f"A{row_idx}", data[0])
@@ -119,7 +121,13 @@ class Converter:
                 make_private_dir(self.excel_file.parent)
                 create_private_file(self.excel_file)
                 wb.save(self.excel_file)
-                logger.info(f"All data added to your Excel file: {self.excel_file}")
+                if not all_data and not presence_data:
+                    logger.info(
+                        f"No sessions or presence data recorded yet. "
+                        f"Wrote a header-only workbook to {self.excel_file}"
+                    )
+                else:
+                    logger.info(f"All data added to your Excel file: {self.excel_file}")
             except PermissionError:
                 logger.error(f"Please close '{self.excel_file}' and restart the program.")
 
@@ -164,7 +172,7 @@ def export_json(db_path: str = 'data/victims_logs.db', output_path: str = 'analy
             logger.error(f"Database error during JSON export: {e}")
         # Presence rows come from the canonical Database accessor so the query
         # and row shape stay defined in exactly one place.
-        payload['presence'] = Database(db_path=str(db)).get_presence_history()
+        payload['presence'] = Database(db_path=str(db), read_only=True).get_presence_history()
 
     make_private_dir(out.parent)
     create_private_file(out)

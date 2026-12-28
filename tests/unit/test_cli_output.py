@@ -51,6 +51,28 @@ def test_last_seen_output_contains_no_control_characters(tmp_path, capsys, monke
     assert 'Evil' in out and 'Contact' in out
 
 
+def test_last_seen_read_does_not_create_database(tmp_path, capsys, monkeypatch):
+    """A read-only query on a fresh install must not leave an empty DB behind."""
+    monkeypatch.setattr(sys, 'argv', ['whatsapp-beacon', '--last-seen', '--config', str(_config(tmp_path))])
+    with pytest.raises(SystemExit) as exc:
+        main()
+    assert exc.value.code == 0
+    assert 'No presence data recorded yet' in capsys.readouterr().out
+    assert not (tmp_path / 'victims_logs.db').exists()
+
+
+def test_last_seen_unknown_contact_is_not_silent(tmp_path, capsys, monkeypatch):
+    _seed(tmp_path)
+    monkeypatch.setattr(
+        sys, 'argv',
+        ['whatsapp-beacon', '--last-seen', '-u', 'Nobody', '--config', str(_config(tmp_path))],
+    )
+    with pytest.raises(SystemExit):
+        main()
+    out = capsys.readouterr().out
+    assert "No presence data for 'Nobody'." in out
+
+
 def test_cli_import_does_not_load_selenium_or_openpyxl():
     """The no-browser commands must not pay for Selenium/openpyxl at startup."""
     import subprocess

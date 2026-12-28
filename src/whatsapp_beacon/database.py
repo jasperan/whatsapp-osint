@@ -28,8 +28,13 @@ def compose_session_datetime(date: str, hour: str, minute: str, second: str) -> 
 
 
 class Database:
-    def __init__(self, db_path: str = 'data/victims_logs.db') -> None:
+    def __init__(self, db_path: str = 'data/victims_logs.db', read_only: bool = False) -> None:
         self.db_path = Path(db_path)
+        self.read_only = read_only
+        if read_only:
+            # Readers must not leave a private-looking empty database behind when
+            # the tracker has never run; they get a mode=ro connection instead.
+            return
         make_private_dir(self.db_path.parent)
         self.create_tables()
         self._restrict_permissions()
@@ -44,6 +49,10 @@ class Database:
 
     def _get_connection(self) -> sqlite3.Connection:
         """Retrieves a connection to the SQLite database."""
+        if self.read_only:
+            # as_uri percent-encodes spaces and special characters; sqlite decodes
+            # %HH escapes in URI filenames.
+            return sqlite3.connect(f"{self.db_path.absolute().as_uri()}?mode=ro", uri=True)
         return sqlite3.connect(self.db_path)
 
     def create_tables(self) -> None:

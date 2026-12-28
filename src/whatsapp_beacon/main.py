@@ -64,11 +64,16 @@ def main():
         sys.exit(0)
 
     if args.last_seen:
-        latest = Database(db_path=str(db_path)).get_latest_presence_by_user()
+        latest = (
+            Database(db_path=str(db_path), read_only=True).get_latest_presence_by_user()
+            if db_path.exists()
+            else {}
+        )
         if not latest:
             print("No presence data recorded yet. Run the tracker once to start collecting.")
             sys.exit(0)
         filter_name = (config.username or '').strip()
+        printed = 0
         for name in sorted(latest):
             if filter_name and name != filter_name:
                 continue
@@ -77,6 +82,9 @@ def main():
                 f"{_printable(name)}: {_printable(snapshot['status_text'])} "
                 f"(observed {snapshot['observed_at']})"
             )
+            printed += 1
+        if not printed:
+            print(f"No presence data for {_printable(filter_name)!r}.")
         sys.exit(0)
 
     if config.excel and not config.username:
