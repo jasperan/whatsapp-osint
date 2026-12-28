@@ -1,55 +1,55 @@
-# 🕵️‍♂️ WhatsApp Beacon (OSINT Tracker)
+# WhatsApp Beacon
 
-[![PyPI](https://img.shields.io/pypi/v/whatsapp-osint?style=for-the-badge&logo=pypi&logoColor=white)](https://pypi.org/project/whatsapp-osint/)
-[![CI](https://img.shields.io/github/actions/workflow/status/jasperan/whatsapp-osint/ci.yml?branch=master&style=for-the-badge&label=CI)](https://github.com/jasperan/whatsapp-osint/actions/workflows/ci.yml)
-![License](https://img.shields.io/badge/license-MIT-blue.svg?style=for-the-badge)
-![Python](https://img.shields.io/badge/python-3.10%2B-blue?style=for-the-badge)
-![Platform](https://img.shields.io/badge/platform-linux%20%7C%20macos%20%7C%20windows-lightgrey?style=for-the-badge)
+WhatsApp Beacon watches a contact's presence on WhatsApp Web, records every
+online session to a local SQLite database, and turns that history into an
+Excel export, a JSON dump, and a static analytics dashboard you can open in
+any browser.
 
-**WhatsApp Beacon** tracks when specific WhatsApp contacts go online and stores every completed session in SQLite. It can export to Excel, generate a polished analytics dashboard, and run fully headless once the session is authenticated.
+It is for OSINT research and personal forensics: you want to know *when* a
+contact is online, how predictable their schedule is, and what evidence
+exists between sessions — with all data kept local and private on your
+machine.
 
-<div align="center">
+> **Disclaimer**: This tool is for educational and research purposes only.
+> Do not use it for stalking or any illegal activities.
 
-**[View Interactive Presentation](docs/slides/presentation.html)** | Animated overview of the project
+|  |
+|---|
+| ![Analytics dashboard overview](https://raw.githubusercontent.com/jasperan/whatsapp-osint/master/assets/analytics-dashboard-overview.jpg) |
+| The analytics dashboard. Filter by contact, scan the weekday/hour heatmap, and review the presence trail. |
 
-</div>
+[![CI](https://img.shields.io/github/actions/workflow/status/jasperan/whatsapp-osint/ci.yml?branch=master&label=CI)](https://github.com/jasperan/whatsapp-osint/actions/workflows/ci.yml)
+![License](https://img.shields.io/badge/license-MIT-blue.svg)
+![Python](https://img.shields.io/badge/python-3.10%2B-blue)
 
-<table>
-<tr>
-<td><img src="docs/slides/slide-01.png" alt="Title" width="400"/></td>
-<td><img src="docs/slides/slide-02.png" alt="Overview" width="400"/></td>
-</tr>
-<tr>
-<td><img src="docs/slides/slide-03.png" alt="Architecture" width="400"/></td>
-<td><img src="docs/slides/slide-04.png" alt="Features" width="400"/></td>
-</tr>
-<tr>
-<td><img src="docs/slides/slide-05.png" alt="Tech Stack" width="400"/></td>
-<td><img src="docs/slides/slide-06.png" alt="Getting Started" width="400"/></td>
-</tr>
-</table>
+The tracker reads WhatsApp Web's DOM, which WhatsApp changes without notice.
+When a selector breaks, the XPath candidate lists to update live in
+`src/whatsapp_beacon/beacon.py`. Only Chrome/Chromium is supported.
 
-> **Disclaimer**: This tool is for educational and research purposes only. Do not use it for stalking or any illegal activities.
+## Features
 
----
+- **Session tracking**: logs every online → offline transition with exact
+  timestamps, in a visible or headless browser.
+- **Presence intelligence**: while tracking, it also records the status text
+  WhatsApp shows — "online", "last seen today at 14:32", "last seen on
+  12/31/2025 at 23:59", "typing…" — in 8 UI languages, so you keep evidence
+  between sessions.
+- **Analytics dashboard**: one static HTML file with KPIs, a per-contact
+  leaderboard with last-seen evidence and a schedule-regularity score (0–100),
+  daily online-time bars, a weekday/hour heatmap, duration buckets, recent and
+  longest session tables, a presence trail, and live filtering — no server,
+  no JavaScript framework.
+- **Exports**: Excel (`History_wp.xlsx`, sessions + presence worksheets) and
+  JSON for your own pipelines.
+- **Browser-free commands**: `--analytics`, `--last-seen`, `--export-json`
+  and export-only `--excel` run without a browser and without touching the
+  database.
+- **Private by default**: the database, exports and logs are created
+  owner-only (`0600`); nothing leaves your machine.
+- One contact per run. Tracking several contacts means several runs
+  (or terminal tabs).
 
-## ✨ Features
-
-- **PyPI install**: `pip install whatsapp-osint` gets you the package fast.
-- **One-command installer**: clone, create a local `.venv`, install the package, and verify the browser setup.
-- **Best-effort Linux bootstrap**: if Git, Python, or Chrome/Chromium are missing, the installer will try to install them with `sudo`.
-- **Automated browser driver resolution**: Selenium Manager handles matching drivers, with manual override flags if you need them.
-- **Headless tracking**: authenticate once, then run quietly in the background.
-- **SQLite session history**: every finished online session is stored locally.
-- **Presence intelligence**: while tracking, the tool passively records WhatsApp's rich status signals — "online", "last seen today/yesterday at HH:MM", "last seen on \<date\>", "typing…" — so you keep evidence of when a contact was last active even between sessions.
-- **Excel export**: turn the database into `History_wp.xlsx` (sessions + presence worksheets).
-- **JSON export**: dump sessions + presence to JSON for pipelines.
-- **`--last-seen` CLI**: query the latest presence evidence per contact with no browser needed.
-- **Advanced analytics dashboard**: generate a static HTML report with filters, heatmaps, leaderboards, per-contact regularity scores, recent-session views, and a presence trail.
-
----
-
-## 🚀 Installation
+## Installation
 
 ### Install from PyPI
 
@@ -110,9 +110,7 @@ otinstaller install whatsapp-osint
 otinstaller run whatsapp-osint -- -u "John Doe"   # same as whatsapp-beacon -u "John Doe"
 ```
 
----
-
-## ▶️ Run it
+## Run it
 
 If you installed from PyPI:
 
@@ -149,9 +147,11 @@ Example:
 whatsapp-beacon -u "Maria" --headless
 ```
 
----
+|  |
+|---|
+| ![First-run WhatsApp Web authentication](https://raw.githubusercontent.com/jasperan/whatsapp-osint/master/assets/whatsapp-web-first-run.jpg) |
 
-## 📊 Advanced analytics
+## Analytics
 
 Generate a static HTML dashboard from the collected SQLite history:
 
@@ -179,18 +179,14 @@ xdg-open analytics/index.html
 open analytics/index.html
 ```
 
-The dashboard includes:
+The same dashboard, filtered to a single contact — every figure and table on
+the page is recomputed for the selection:
 
-- top-level KPIs
-- per-contact leaderboard with **last-seen evidence** and a **schedule-regularity score** (0-100)
-- daily online-time bars
-- weekday/hour heatmap
-- duration distribution
-- recent sessions and longest sessions tables
-- a **presence trail** panel showing every recorded presence signal
-- live filtering by contact inside the page
+|  |
+|---|
+| ![Analytics dashboard filtered to one contact](https://raw.githubusercontent.com/jasperan/whatsapp-osint/master/assets/analytics-dashboard-filtered.jpg) |
 
-## 👁️ Presence intelligence
+## Presence intelligence
 
 Beyond online/offline blocks, the tracker records the status text WhatsApp shows for a contact ("online", "last seen today at 14:32", "last seen yesterday at 21:05", "last seen on 12/31/2025 at 23:59", "typing…"). This fills the gaps between sessions with actionable evidence.
 
@@ -213,29 +209,7 @@ The JSON contains `sessions` (per-session online blocks) and `presence` (per-obs
 
 The Excel export (`--excel`) also gains a **Presence** worksheet alongside the session history.
 
----
-
-## 🖼️ Screenshots
-
-### First-run WhatsApp Web authentication flow
-
-![First-run WhatsApp Web authentication](https://raw.githubusercontent.com/jasperan/whatsapp-osint/master/assets/whatsapp-web-first-run.jpg)
-
-### Advanced analytics dashboard overview
-
-Captured from a demo dataset generated through the built-in analytics exporter.
-
-![Analytics dashboard overview](https://raw.githubusercontent.com/jasperan/whatsapp-osint/master/assets/analytics-dashboard-overview.jpg)
-
-### Advanced analytics dashboard filtered to a single contact
-
-Same dashboard, narrowed to one contact to show the live filter state.
-
-![Analytics dashboard filtered view](https://raw.githubusercontent.com/jasperan/whatsapp-osint/master/assets/analytics-dashboard-filtered.jpg)
-
----
-
-## ⚙️ Command line arguments
+## Command line arguments
 
 | Argument | Description | Default |
 |----------|-------------|---------|
@@ -251,9 +225,7 @@ Same dashboard, narrowed to one contact to show the live filter state.
 | `--last-seen` | Print the latest presence signal per contact and exit (no browser needed). | `False` |
 | `--config` | Path to a custom config file. | `config.yaml` |
 
----
-
-## ⚙️ Configuration
+## Configuration
 
 You can keep defaults in `config.yaml`:
 
@@ -270,9 +242,7 @@ chrome_binary_path: null
 
 Command-line flags override the file. Only Chrome/Chromium is supported.
 
----
-
-## 📦 Output
+## Output
 
 - **Logs**: `logs/whatsapp_beacon.log`
 - **Database**: `data/victims_logs.db`
@@ -280,9 +250,7 @@ Command-line flags override the file. Only Chrome/Chromium is supported.
 - **Analytics report**: `analytics/index.html` by default
 - **Saved WhatsApp profile**: `data/chrome_profile`
 
----
-
-## 🔧 Troubleshooting
+## Troubleshooting
 
 ### `cannot find Chrome binary`
 
@@ -313,27 +281,21 @@ Analytics mode does not:
 whatsapp-beacon --analytics
 ```
 
----
+### The tracker stopped detecting online/offline
 
-## 🤝 Contributing
+WhatsApp Web's DOM changed. Update the XPath candidate lists
+(`_LOGIN_READY_XPATHS`, `_SEARCH_BOX_XPATHS`, `_SEARCH_RESULT_XPATHS`,
+`_STATUS_XPATHS`) in `src/whatsapp_beacon/beacon.py`; prefer `data-testid`
+and `aria-label` selectors over positional ones.
+
+## Contributing
 
 Contributions are welcome. Fork it, build what you need, and send a PR.
 
----
-
-## 📜 License
+## License
 
 Distributed under the MIT License. See `LICENSE` for more information.
 
-## 🙌 Credits
+## Credits
 
 Original concept developed in 2019. Revamped in 2025 for better performance and usability.
-
----
-
-<div align="center">
-
-[![GitHub](https://img.shields.io/badge/GitHub-jasperan-181717?style=for-the-badge&logo=github&logoColor=white)](https://github.com/jasperan)&nbsp;
-[![LinkedIn](https://img.shields.io/badge/LinkedIn-jasperan-0077B5?style=for-the-badge&logo=linkedin&logoColor=white)](https://www.linkedin.com/in/jasperan/)
-
-</div>
