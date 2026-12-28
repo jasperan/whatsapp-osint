@@ -10,8 +10,9 @@ def test_read_only_database_never_creates_files(tmp_path):
     """Readers must not leave a private-looking empty database behind."""
     db_path = tmp_path / "missing" / "victims_logs.db"
     ro = Database(db_path=str(db_path), read_only=True)
-    # mode=ro on a missing file degrades to empty results, writes nothing.
-    assert ro.get_latest_presence_by_user() == {}
+    # mode=ro on a missing file cannot open it: None signals "unreadable",
+    # distinct from an empty history, and nothing is written.
+    assert ro.get_latest_presence_by_user() is None
     assert ro.get_presence_summary() == ({}, {}, [])
     assert ro.get_presence_history() == []
     assert not db_path.exists()
@@ -83,6 +84,31 @@ def test_close_open_sessions_closes_zombies(db):
         end_date, end_hour, end_minute, end_second, time_connected = c.fetchone()
         assert (end_date, end_hour, end_minute, end_second) == ('2026-08-01', '09', '15', '00')
         assert time_connected == '900'
+
+
+def test_close_open_sessions_uses_last_presence_evidence(db):
+    """A crashed run's session ends near its last recorded signal, not at 'now'.
+
+    The old behaviour closed the session at the next launch's clock: a week
+    away turned into a 168-hour online session in every total and ranking.
+    """
+    user_id = db.get_or_create_user("Alice")
+    session_id = db.insert_session_start(user_id, {
+        'date': '2026-12-20', 'hour': '09', 'minute': '00', 'second': '00'
+    })
+    db.insert_presence(user_id, '2026-12-20 09:05:00', 'online', 'online')
+
+    closed = db.close_open_sessions({
+        'date': '2026-12-27', 'hour': '09', 'minute': '00', 'second': '00'
+    })
+
+    assert closed == 1
+    with db._get_connection() as conn:
+        c = conn.cursor()
+        c.execute("SELECT end_date, end_hour, end_minute, end_second, time_connected FROM Sessions WHERE id=?", (session_id,))
+        end_date, end_hour, end_minute, end_second, time_connected = c.fetchone()
+        assert (end_date, end_hour, end_minute, end_second) == ('2026-12-20', '09', '05', '00')
+        assert time_connected == '300'
 
 
 def test_close_open_sessions_is_idempotent_and_skips_closed(db):

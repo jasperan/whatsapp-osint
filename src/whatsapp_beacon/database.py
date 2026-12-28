@@ -157,8 +157,14 @@ class Database:
         A tracker process that is killed (or crashes) while a contact is still
         online leaves a session with a NULL end_* row. Those "zombie" sessions
         would otherwise keep growing forever in analytics (which substitutes
-        "now" for the missing end). On startup we close them at the supplied
-        cutoff so the history stays truthful.
+        "now" for the missing end). On startup we close them so the history
+        stays truthful.
+
+        The end is estimated at each contact's last recorded presence signal
+        (captured every ~30 s while tracking, so it sits near the moment the
+        tracker died), never later than the supplied cutoff, and never before
+        the session start. Sessions with no presence evidence keep the cutoff
+        as the only known-good estimate.
 
         Returns the number of sessions closed.
         """
@@ -166,7 +172,7 @@ class Database:
             with self._get_connection() as conn:
                 c = conn.cursor()
                 c.execute(
-                    'SELECT id, start_date, start_hour, start_minute, start_second '
+                    'SELECT id, user_id, start_date, start_hour, start_minute, start_second '
                     'FROM Sessions WHERE end_date IS NULL'
                 )
                 open_sessions = c.fetchall()
@@ -175,20 +181,32 @@ class Database:
                     cutoff_parts['date'], cutoff_parts['hour'],
                     cutoff_parts['minute'], cutoff_parts['second'],
                 )
+                last_evidence = self._last_presence_by_user(c)
                 closed = 0
                 for row in open_sessions:
-                    start = compose_session_datetime(row[1], row[2], row[3], row[4])
-                    seconds = max(int((cutoff - start).total_seconds()), 0)
+                    session_id, user_id = row[0], row[1]
+                    start = compose_session_datetime(row[2], row[3], row[4], row[5])
+                    end = cutoff
+                    evidence = last_evidence.get(user_id)
+                    if evidence is not None and start < evidence < cutoff:
+                        end = evidence
+                    end_parts = {
+                        'date': end.strftime('%Y-%m-%d'),
+                        'hour': end.strftime('%H'),
+                        'minute': end.strftime('%M'),
+                        'second': end.strftime('%S'),
+                    }
+                    seconds = max(int((end - start).total_seconds()), 0)
                     c.execute(
                         'UPDATE Sessions SET end_date = ?, end_hour = ?, end_minute = ?, '
                         'end_second = ?, time_connected = ? WHERE id = ?',
                         (
-                            cutoff_parts['date'],
-                            cutoff_parts['hour'],
-                            cutoff_parts['minute'],
-                            cutoff_parts['second'],
+                            end_parts['date'],
+                            end_parts['hour'],
+                            end_parts['minute'],
+                            end_parts['second'],
                             str(seconds),
-                            row[0],
+                            session_id,
                         ),
                     )
                     closed += 1
@@ -199,6 +217,24 @@ class Database:
         except sqlite3.Error as e:
             logger.error(f"Error closing open sessions: {e}")
             return 0
+
+    def _last_presence_by_user(self, cursor: sqlite3.Cursor) -> Dict[int, datetime]:
+        """The newest presence observation per user, parsed; unreadable rows are skipped."""
+        latest: Dict[int, datetime] = {}
+        try:
+            cursor.execute(
+                'SELECT user_id, MAX(observed_at) FROM Presence GROUP BY user_id'
+            )
+        except sqlite3.Error:
+            return latest
+        for user_id, stamp in cursor.fetchall():
+            if not stamp:
+                continue
+            try:
+                latest[user_id] = datetime.strptime(stamp, '%Y-%m-%d %H:%M:%S')
+            except ValueError:
+                continue
+        return latest
 
     # ------------------------------------------------------------------
     # Presence signal recording
@@ -304,8 +340,12 @@ class Database:
             logger.error(f"Error summarising presence: {e}")
         return counts, latest, trail
 
-    def get_latest_presence_by_user(self) -> Dict[str, Dict[str, str]]:
-        """Returns the most recent presence observation per contact."""
+    def get_latest_presence_by_user(self) -> Optional[Dict[str, Dict[str, str]]]:
+        """Returns the most recent presence observation per contact.
+
+        None means the database could not be read at all (missing table,
+        corrupt file) — distinct from an empty history.
+        """
         query = '''
             SELECT
                 u.user_name,
@@ -319,7 +359,7 @@ class Database:
                 SELECT MAX(p2.id) FROM Presence p2 WHERE p2.user_id = p.user_id
             )
         '''
-        latest: Dict[str, Dict[str, str]] = {}
+        latest: Optional[Dict[str, Dict[str, str]]] = {}
         try:
             with self._get_connection() as conn:
                 c = conn.cursor()
@@ -328,4 +368,5 @@ class Database:
                     latest[row[0]] = dict(zip(_PRESENCE_COLUMNS, row))
         except sqlite3.Error as e:
             logger.error(f"Error reading latest presence: {e}")
+            return None
         return latest

@@ -39,7 +39,8 @@ def test_db_to_excel_writes_sessions_and_presence_sheets(tmp_path):
     sessions_sheet = wb['History Of Their Wp']
     assert sessions_sheet['A1'].value == 'Session ID'
     assert sessions_sheet['B2'].value == 'Alice'
-    assert sessions_sheet['E2'].value == '300'
+    # Stored as a number so spreadsheet SUM over the column works.
+    assert sessions_sheet['E2'].value == 300
 
     presence_sheet = wb['Presence']
     assert presence_sheet['A1'].value == 'Username'

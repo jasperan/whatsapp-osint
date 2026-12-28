@@ -23,6 +23,7 @@ from selenium.webdriver.chrome.service import Service as ChromeService
 from .database import Database
 from .db_to_excel import Converter
 from .config import Config
+from .private_files import create_private_file
 from .presence import ONLINE_WORDS, PresenceParser
 
 logger = logging.getLogger(__name__)
@@ -107,13 +108,20 @@ class WhatsAppBeacon:
             'second': now.strftime('%S'),
         }
 
-    def check_online_status(self, xpath: str) -> bool:
-        """Verifies if the user is online"""
-        try:
-            self.driver.find_element(by=By.XPATH, value=xpath)
-            return True
-        except NoSuchElementException:
+    def check_online_status(self) -> bool:
+        """True when the open chat's header subtitle says the contact is online.
+
+        The subtitle text ("online", "last seen …", "typing…") is classified
+        with the same PresenceParser used for the presence log. Matching the
+        raw word "online" anywhere on the page misread German "zuletzt online
+        heute um …" and any chat titled "Online Shop" as online sessions;
+        classifying the header subtitle cannot.
+        """
+        text = self._read_status_text()
+        if not text:
             return False
+        snapshot = PresenceParser(language=self.config.language).parse(text)
+        return snapshot.kind == 'online'
 
     def _find_first_present(self, xpaths: List[str], timeout: float = 20) -> Optional[str]:
         """
@@ -168,10 +176,23 @@ class WhatsAppBeacon:
                 logger.warning(f"No search results appeared for '{user}'.")
                 return False
 
-            user_element = self.driver.find_element(By.XPATH, result_xpath)
-            user_element.click()
-            logger.info('Found and clicked!')
-            return True
+            # The generic result selector also matches rows that are not the
+            # searched contact (e.g. 'Mario Rossi' when tracking 'Maria').
+            # Click only a row whose label is the requested name.
+            wanted = user.strip().casefold()
+            for row in self.driver.find_elements(By.XPATH, result_xpath):
+                label = (row.get_attribute('title') or row.text or '').strip()
+                first_line = label.split('\n', 1)[0].strip()
+                if wanted in (label.casefold(), first_line.casefold()):
+                    row.click()
+                    logger.info(f"Found and clicked: {first_line}")
+                    return True
+
+            logger.warning(
+                f"No search result named exactly '{user}'. "
+                "Not tracking a similarly named contact."
+            )
+            return False
         except Exception as e:
             logger.warning(
                 f"{user} is not found. Error: {e}. "
@@ -309,6 +330,10 @@ class WhatsAppBeacon:
                 matched = self._find_first_present(_LOGIN_READY_XPATHS, timeout=15)
                 if not matched:
                     logger.warning("Not logged in. Saving QR code screenshot to qrcode.png ...")
+                    # The QR links a device to the account while it is valid:
+                    # keep the file owner-only, and remove it after login.
+                    qrcode_path = Path('qrcode.png')
+                    create_private_file(qrcode_path)
                     self.driver.save_screenshot("qrcode.png")
                     logger.warning(
                         "Scan qrcode.png with your phone, or run once without --headless to authenticate."
@@ -316,6 +341,7 @@ class WhatsAppBeacon:
                     matched = self._find_first_present(_LOGIN_READY_XPATHS, timeout=60)
                     if not matched:
                         raise TimeoutException("Login timed out in headless mode.")
+                    qrcode_path.unlink(missing_ok=True)
             else:
                 matched = self._find_first_present(_LOGIN_READY_XPATHS, timeout=120)
                 if not matched:
@@ -357,11 +383,17 @@ class WhatsAppBeacon:
             return ''
         return self._element_text_or_title(element)
 
-    def _read_status_text(self) -> str:
-        """Reads the current presence / status subtitle, if visible."""
+    def _read_status_text(self, contact: str = '') -> str:
+        """Reads the current presence / status subtitle, if visible.
+
+        Text that equals the contact's own name is treated as empty: the
+        header fallbacks can match the name span when no status subtitle is
+        rendered, and recording the name as presence evidence is wrong (it
+        would also pin the cache to that span and hide later real statuses).
+        """
         if self._last_status_xpath:
             text = self._status_text_from(self._last_status_xpath)
-            if text:
+            if text and text.strip() != contact.strip():
                 return text
             # Cached xpath went stale (element disappeared); re-probe below.
             self._last_status_xpath = None
@@ -378,17 +410,20 @@ class WhatsAppBeacon:
         found = self._find_first_present(_STATUS_XPATHS, timeout=0)
         if not found:
             return ''
-        self._last_status_xpath = found
-        return self._status_text_from(found)
+        text = self._status_text_from(found)
+        if text and text.strip() != contact.strip():
+            self._last_status_xpath = found
+            return text
+        return ''
 
-    def _maybe_capture_presence(self, user_id: int) -> None:
+    def _maybe_capture_presence(self, user_id: int, user: str = '') -> None:
         """Best-effort recording of the contact's presence text.
 
         Persists a row when the parsed signal changes, or when 30 seconds have
         passed since the last write. Failures never break the tracking loop.
         """
         try:
-            text = self._read_status_text()
+            text = self._read_status_text(user)
             if not text:
                 return
             snapshot = PresenceParser(language=self.config.language).parse(text)
@@ -421,7 +456,8 @@ class WhatsAppBeacon:
         """Main execution loop."""
         if self.config.excel:
             excel_converter = Converter(db_path=str(self.db_path))
-            excel_converter.db_to_excel()
+            if not excel_converter.db_to_excel():
+                logger.warning("Excel export failed; continuing with tracking.")
 
         language = self.config.language
         if language not in ONLINE_STATUS:
@@ -450,12 +486,6 @@ class WhatsAppBeacon:
         # Close any sessions left open by a crashed/killed previous run so they
         # stop inflating analytics with a never-ending "in progress" session.
         self.database.close_open_sessions(self.get_current_time_parts())
-        online_lower = ONLINE_STATUS[language].lower()
-        xpath = (
-            f"//span[contains(translate(@title,"
-            f" 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz'),"
-            f" '{online_lower}')]"
-        )
         logger.info(f"Tracking {user}...")
 
         previous_state = 'OFFLINE'
@@ -464,14 +494,20 @@ class WhatsAppBeacon:
 
         try:
             while True:
-                is_online = self.check_online_status(xpath)
+                is_online = self.check_online_status()
                 time_parts = self.get_current_time_parts()
 
                 if is_online and previous_state == 'OFFLINE':
                     logger.info(f"[ONLINE] {user}")
-                    current_session_id = self.database.insert_session_start(user_id, time_parts)
-                    first_online = time.time()
-                    previous_state = 'ONLINE'
+                    session_id = self.database.insert_session_start(user_id, time_parts)
+                    if session_id is None:
+                        # The insert failed (e.g. locked database). Stay OFFLINE
+                        # so the next poll retries instead of going blind.
+                        logger.error("Could not record the session start; retrying on the next poll.")
+                    else:
+                        current_session_id = session_id
+                        first_online = time.time()
+                        previous_state = 'ONLINE'
 
                 elif not is_online and previous_state == 'ONLINE':
                     total_online_time = time.time() - first_online
@@ -482,11 +518,11 @@ class WhatsAppBeacon:
                         self.database.update_session_end(
                             current_session_id, time_parts, str(round(total_online_time))
                         )
-                        previous_state = 'OFFLINE'
-                        current_session_id = None
+                    previous_state = 'OFFLINE'
+                    current_session_id = None
 
                 # Passive presence evidence ("last seen …", typing, online)
-                self._maybe_capture_presence(user_id)
+                self._maybe_capture_presence(user_id, user)
 
                 time.sleep(1)
 
@@ -495,6 +531,14 @@ class WhatsAppBeacon:
         except NoSuchWindowException:
             logger.error('ERROR: Your WhatsApp window has been minimized or closed.')
         finally:
+            # Close an in-progress session at the real stop time instead of
+            # leaving it for the next launch to stretch to 'now'.
+            if current_session_id is not None:
+                self.database.update_session_end(
+                    current_session_id,
+                    self.get_current_time_parts(),
+                    str(round(max(time.time() - first_online, 0))),
+                )
             if self.driver:
                 self.driver.quit()
             logger.info("Exited.")

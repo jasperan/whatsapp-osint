@@ -31,16 +31,28 @@ def _write_text(sheet, coordinate: str, value) -> None:
         cell.data_type = "s"
 
 
+def _as_seconds(value) -> int:
+    """A stored time_connected as an int; tolerate text that is not seconds."""
+    try:
+        return int(str(value).strip())
+    except (TypeError, ValueError):
+        return 0
+
 class Converter:
     def __init__(self, db_path: str = 'data/victims_logs.db', excel_file: str = 'History_wp.xlsx'):
         self.db_path = Path(db_path)
         self.excel_file = Path(excel_file)
 
-    def db_to_excel(self):
-        """Exports data from the database to an Excel file."""
+    def db_to_excel(self) -> bool:
+        """Exports data from the database to an Excel file.
+
+        Returns True when the workbook was written. Every failure is logged
+        here AND returned, so callers can report it instead of claiming a
+        success that never happened.
+        """
         if not self.db_path.exists():
             logger.error(f"Database not found at {self.db_path}")
-            return
+            return False
 
         try:
             with sqlite3.connect(self.db_path) as conn:
@@ -80,6 +92,14 @@ class Converter:
                     WHERE s.end_date IS NOT NULL
                     ORDER BY s.start_date DESC, s.start_hour DESC, s.start_minute DESC, s.start_second DESC
                 '''
+                cursor.execute('SELECT COUNT(*) FROM Sessions WHERE end_date IS NULL')
+                open_count = cursor.fetchone()[0]
+                if open_count:
+                    logger.warning(
+                        f"{open_count} session(s) still in progress are not included "
+                        "in this export; they have no end time yet."
+                    )
+
                 cursor.execute(query)
                 all_data = cursor.fetchall()
 
@@ -108,7 +128,8 @@ class Converter:
                 _write_text(ws, f"B{row_idx}", data[1])
                 _write_text(ws, f"C{row_idx}", data[2])
                 _write_text(ws, f"D{row_idx}", data[3])
-                _write_text(ws, f"E{row_idx}", data[4])
+                # Seconds as a number, so spreadsheet SUM over the column works.
+                _write_text(ws, f"E{row_idx}", _as_seconds(data[4]))
 
             for row_idx, data in enumerate(presence_data, start=2):
                 _write_text(ws2, f"A{row_idx}", data['user_name'])
@@ -130,9 +151,13 @@ class Converter:
                     logger.info(f"All data added to your Excel file: {self.excel_file}")
             except PermissionError:
                 logger.error(f"Please close '{self.excel_file}' and restart the program.")
+                return False
+
+            return True
 
         except sqlite3.Error as e:
             logger.error(f"Database error: {e}")
+            return False
 
 
 def export_json(db_path: str = 'data/victims_logs.db', output_path: str = 'analytics/sessions.json') -> Path:
@@ -148,28 +173,27 @@ def export_json(db_path: str = 'data/victims_logs.db', output_path: str = 'analy
         'presence': [],
     }
     if db.exists():
-        try:
-            with sqlite3.connect(str(db)) as conn:
-                cursor = conn.cursor()
-                cursor.execute('''
-                    SELECT
-                        u.user_name,
-                        s.start_date || ' ' || s.start_hour || ':' || s.start_minute || ':' || s.start_second AS start_datetime,
-                        s.end_date || ' ' || s.end_hour || ':' || s.end_minute || ':' || s.end_second AS end_datetime,
-                        s.time_connected
-                    FROM Sessions s
-                    JOIN Users u ON s.user_id = u.id
-                    ORDER BY s.start_date ASC, s.start_hour ASC, s.start_minute ASC, s.start_second ASC
-                ''')
-                for row in cursor.fetchall():
-                    payload['sessions'].append({
-                        'user_name': row[0],
-                        'start_datetime': row[1],
-                        'end_datetime': row[2],
-                        'time_connected': row[3],
-                    })
-        except sqlite3.Error as e:
-            logger.error(f"Database error during JSON export: {e}")
+        # An unreadable database must fail the export loudly (sqlite3.Error
+        # propagates), not quietly replace a good earlier export with empty lists.
+        with sqlite3.connect(str(db)) as conn:
+            cursor = conn.cursor()
+            cursor.execute('''
+                SELECT
+                    u.user_name,
+                    s.start_date || ' ' || s.start_hour || ':' || s.start_minute || ':' || s.start_second AS start_datetime,
+                    s.end_date || ' ' || s.end_hour || ':' || s.end_minute || ':' || s.end_second AS end_datetime,
+                    s.time_connected
+                FROM Sessions s
+                JOIN Users u ON s.user_id = u.id
+                ORDER BY s.start_date ASC, s.start_hour ASC, s.start_minute ASC, s.start_second ASC
+            ''')
+            for row in cursor.fetchall():
+                payload['sessions'].append({
+                    'user_name': row[0],
+                    'start_datetime': row[1],
+                    'end_datetime': row[2],
+                    'time_connected': row[3],
+                })
         # Presence rows come from the canonical Database accessor so the query
         # and row shape stay defined in exactly one place.
         payload['presence'] = Database(db_path=str(db), read_only=True).get_presence_history()

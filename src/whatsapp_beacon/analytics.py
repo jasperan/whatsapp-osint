@@ -75,14 +75,16 @@ class AnalyticsDashboard:
         return sessions
 
     def _load_presence_summary(self):
-        """Presence counts, latest evidence and the 25-row trail, aggregated in SQL.
+        """Presence counts, latest evidence and the recent trail, aggregated in SQL.
 
         See :meth:`Database.get_presence_summary`; the dashboard never needs the
         full presence history, which grows by a row every 30 s per tracked contact.
         """
         if not self.db_path.exists():
             return {}, {}, []
-        return Database(str(self.db_path), read_only=True).get_presence_summary(trail_limit=25)
+        # The trail is embedded whole so the dashboard's contact filter can
+        # show a contact's signals even when other contacts have newer ones.
+        return Database(str(self.db_path), read_only=True).get_presence_summary(trail_limit=500)
 
     @staticmethod
     def _regularity_score(sessions: List[Dict[str, Any]]) -> Optional[int]:
@@ -111,11 +113,14 @@ class AnalyticsDashboard:
 
     def build_payload(self) -> Dict[str, Any]:
         sessions = self._load_sessions()
-        total_seconds = sum(session['duration_seconds'] for session in sessions)
-        total_sessions = len(sessions)
+        # KPIs and rankings describe finished sessions only; an in-progress
+        # session has no known duration yet and would grow every regeneration.
+        closed_sessions = [session for session in sessions if not session['in_progress']]
+        total_seconds = sum(session['duration_seconds'] for session in closed_sessions)
+        total_sessions = len(closed_sessions)
         total_contacts = len({session['user_name'] for session in sessions})
         average_seconds = round(total_seconds / total_sessions) if total_sessions else 0
-        longest_seconds = max((session['duration_seconds'] for session in sessions), default=0)
+        longest_seconds = max((session['duration_seconds'] for session in closed_sessions), default=0)
 
         daily_rollup: Dict[str, Dict[str, Any]] = defaultdict(lambda: {'total_seconds': 0, 'session_count': 0})
         user_rollup: Dict[str, Dict[str, Any]] = defaultdict(
@@ -139,6 +144,8 @@ class AnalyticsDashboard:
         }
 
         for session in sessions:
+            hourly_heatmap[session['weekday_index']][session['hour']] += 1
+        for session in closed_sessions:
             daily_rollup[session['date']]['total_seconds'] += session['duration_seconds']
             daily_rollup[session['date']]['session_count'] += 1
 
@@ -148,8 +155,6 @@ class AnalyticsDashboard:
             user_entry['session_count'] += 1
             user_entry['longest_seconds'] = max(user_entry['longest_seconds'], session['duration_seconds'])
             user_entry['last_seen'] = max(user_entry['last_seen'], session['end_iso']) if user_entry['last_seen'] else session['end_iso']
-
-            hourly_heatmap[session['weekday_index']][session['hour']] += 1
 
             duration = session['duration_seconds']
             if duration < 30:
@@ -214,7 +219,7 @@ class AnalyticsDashboard:
         ]
 
         recent_sessions = sorted(sessions, key=lambda session: session['start_iso'], reverse=True)[:25]
-        top_sessions = sorted(sessions, key=lambda session: session['duration_seconds'], reverse=True)[:10]
+        top_sessions = sorted(closed_sessions, key=lambda session: session['duration_seconds'], reverse=True)[:10]
 
         busiest_hour = 0
         busiest_hour_count = 0
@@ -252,6 +257,9 @@ class AnalyticsDashboard:
             'recent_sessions': recent_sessions,
             'top_sessions': top_sessions,
             'presence_trail': presence_trail,
+            # Contacts that have presence rows but no (closed) session still
+            # belong in the dashboard's contact filter.
+            'presence_contacts': sorted(presence_counts.keys()),
         }
 
     def export(self) -> Path:

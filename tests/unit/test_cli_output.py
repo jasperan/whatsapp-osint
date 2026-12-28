@@ -13,6 +13,7 @@ from pathlib import Path
 
 import pytest
 
+from src.whatsapp_beacon.config import Config
 from src.whatsapp_beacon.database import Database
 from src.whatsapp_beacon.main import main
 
@@ -71,6 +72,74 @@ def test_last_seen_unknown_contact_is_not_silent(tmp_path, capsys, monkeypatch):
         main()
     out = capsys.readouterr().out
     assert "No presence data for 'Nobody'." in out
+
+
+def test_last_seen_corrupt_database_fails_loudly(tmp_path, capsys, monkeypatch):
+    """A corrupt database is not the same thing as an empty one."""
+    config = _config(tmp_path)
+    (tmp_path / 'victims_logs.db').write_bytes(b'not a database at all')
+    monkeypatch.setattr(sys, 'argv', ['whatsapp-beacon', '--last-seen', '--config', str(config)])
+    with pytest.raises(SystemExit) as exc:
+        main()
+    assert exc.value.code == 1
+    assert 'could not read the database' in capsys.readouterr().err
+
+
+def _corrupt(tmp_path):
+    db_path = tmp_path / 'victims_logs.db'
+    db_path.write_bytes(b'not a database at all')
+    return db_path
+
+
+def test_excel_corrupt_database_fails_loudly(tmp_path, capsys, monkeypatch):
+    _corrupt(tmp_path)
+    monkeypatch.setattr(sys, 'argv', ['whatsapp-beacon', '--excel', '--config', str(_config(tmp_path))])
+    with pytest.raises(SystemExit) as exc:
+        main()
+    assert exc.value.code == 1
+    captured = capsys.readouterr()
+    assert 'Excel export written' not in captured.out
+    assert not (tmp_path / 'History_wp.xlsx').exists()
+
+
+def test_export_json_corrupt_database_fails_loudly(tmp_path, capsys, monkeypatch):
+    _corrupt(tmp_path)
+    monkeypatch.setattr(
+        sys, 'argv',
+        ['whatsapp-beacon', '--export-json', 'out.json', '--config', str(_config(tmp_path))],
+    )
+    with pytest.raises(SystemExit) as exc:
+        main()
+    assert exc.value.code == 1
+    assert not (tmp_path / 'out.json').exists()
+
+
+def test_config_file_controls_headless(tmp_path):
+    """headless:true in config.yaml must survive when the flag is absent.
+
+    argparse store_true used to default these to False, and update_from_args
+    copied that False over the config file's value.
+    """
+    from src.whatsapp_beacon.main import _build_parser
+
+    config_file = tmp_path / 'config.yaml'
+    config_file.write_text('headless: true\nexcel: true\n', encoding='utf-8')
+
+    config = Config(config_file=str(config_file))
+    config.update_from_args(_build_parser().parse_args([]))
+    assert config.headless is True
+    assert config.excel is True
+
+    config.update_from_args(_build_parser().parse_args(['--headless']))
+    assert config.headless is True
+
+
+def test_missing_explicit_config_file_is_an_error(tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr(sys, 'argv', ['whatsapp-beacon', '--config', str(tmp_path / 'nope.yaml')])
+    with pytest.raises(SystemExit) as exc:
+        main()
+    assert exc.value.code == 1
+    assert 'config file not found' in capsys.readouterr().err
 
 
 def test_cli_import_does_not_load_selenium_or_openpyxl():

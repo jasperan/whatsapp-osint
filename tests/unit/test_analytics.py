@@ -19,6 +19,32 @@ def _insert_session(db, user_name, start_parts, end_parts, duration_seconds):
     db.update_session_end(session_id, end_parts, str(duration_seconds))
 
 
+def test_in_progress_session_kept_out_of_totals(tmp_path):
+    """A still-open session has no known duration and must not inflate KPIs."""
+    db = Database(db_path=str(tmp_path / 'analytics.db'))
+    _insert_session(db, 'Alice', _time_parts('2025-03-01', 10, 0, 0), _time_parts('2025-03-01', 10, 5, 0), 300)
+    user_id = db.get_or_create_user('Alice')
+    # An open session started days later: would read as hours online at 'now'.
+    db.insert_session_start(user_id, _time_parts('2025-03-05', 9, 0, 0))
+    # A contact that only has presence rows (no session) still belongs in the filter.
+    bob = db.get_or_create_user('Bob')
+    db.insert_presence(bob, '2025-03-02 09:00:00', 'online', 'online')
+
+    payload = AnalyticsDashboard(
+        db_path=str(tmp_path / 'analytics.db'), output_file=str(tmp_path / 'out.html')
+    ).build_payload()
+
+    assert payload['summary']['total_sessions'] == 1
+    assert payload['summary']['total_seconds'] == 300
+    # Still visible as a row, marked in progress.
+    in_progress = [s for s in payload['sessions'] if s['in_progress']]
+    assert len(in_progress) == 1
+    assert in_progress[0]['end_label'] == 'In progress'
+    assert not [s for s in payload['top_sessions'] if s['in_progress']]
+    # Bob has presence rows but no session; he must appear in the filter list.
+    assert payload['presence_contacts'] == ['Bob']
+
+
 def test_build_payload_summarizes_sessions(tmp_path):
     db = Database(db_path=str(tmp_path / 'analytics.db'))
     _insert_session(db, 'Alice', _time_parts('2025-03-01', 10, 0, 0), _time_parts('2025-03-01', 10, 5, 0), 300)

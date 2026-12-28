@@ -9,7 +9,7 @@ set -euo pipefail
 #   curl -fsSL https://raw.githubusercontent.com/jasperan/whatsapp-osint/master/install.sh | bash
 #
 # Override install location:
-#   PROJECT_DIR=/opt/myapp curl -fsSL ... | bash
+#   curl -fsSL ... | PROJECT_DIR="$HOME/myapp" bash
 #
 # Override repo/branch for testing:
 #   REPO_URL=/path/to/local/clone BRANCH=master bash install.sh

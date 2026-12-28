@@ -76,6 +76,55 @@ def test_last_seen_with_us_date():
     assert snapshot.last_seen == '2025-12-31 23:59:00'
 
 
+def test_ambiguous_slash_date_is_month_first_for_english():
+    # English WhatsApp builds write US order: 12/5/2026 is December 5th,
+    # not May 12th (the old day-first ordering got this wrong).
+    snapshot = make_parser().parse('last seen on 12/5/2026 at 14:32')
+    assert snapshot.last_seen == '2026-12-05 14:32:00'
+
+
+def test_last_seen_with_12_hour_time():
+    # '2:32 PM' is 14:32; the old parser stored 02:32.
+    snapshot = make_parser().parse('last seen today at 2:32 PM')
+    assert snapshot.last_seen == '2026-08-14 14:32:00'
+
+
+def test_last_seen_with_12_hour_time_yesterday():
+    snapshot = make_parser().parse('last seen yesterday at 11:05 PM')
+    assert snapshot.last_seen == '2026-08-13 23:05:00'
+
+
+def test_last_seen_with_12_hour_midnight():
+    # 12:30 AM is 00:30, not 12:30.
+    snapshot = make_parser().parse('last seen today at 12:30 AM')
+    assert snapshot.last_seen == '2026-08-14 00:30:00'
+
+
+def test_last_seen_weekday_anchors_to_that_weekday():
+    # 2026-08-14 is a Friday; "Friday at 14:32" means this Friday, and
+    # "Monday at 09:00" means the most recent Monday (2026-08-10).
+    snapshot = make_parser().parse('last seen Friday at 14:32')
+    assert snapshot.last_seen == '2026-08-14 14:32:00'
+    snapshot = make_parser().parse('last seen Monday at 09:00')
+    assert snapshot.last_seen == '2026-08-10 09:00:00'
+
+
+def test_unparseable_explicit_date_stores_no_timestamp():
+    # A date that is present but not understood must not silently become
+    # "today": no parsed value beats a wrong one.
+    snapshot = make_parser().parse('last seen on 32/13/2026 at 14:32')
+    assert snapshot.kind == LAST_SEEN
+    assert snapshot.last_seen is None
+
+
+def test_last_seen_turkish_explicit_date():
+    # Turkish has no localized date introducer; a bare date must still parse.
+    snapshot = make_parser(language='tr').parse('son görülme 5/12/2026 14:32')
+    assert snapshot.kind == LAST_SEEN
+    # Turkish dates are day-first: 5/12/2026 is 5 December.
+    assert snapshot.last_seen == '2026-12-05 14:32:00'
+
+
 def test_last_seen_with_eu_date():
     snapshot = make_parser().parse('last seen on 31/12/2025 at 23:59')
     assert snapshot.kind == LAST_SEEN

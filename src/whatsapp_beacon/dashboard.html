@@ -485,10 +485,14 @@
     }
 
     function buildView(sessions) {
-      const totalSeconds = sessions.reduce((sum, session) => sum + session.duration_seconds, 0);
-      const totalSessions = sessions.length;
+      // KPIs and rankings describe finished sessions only; an in-progress
+      // session has no known duration yet. Its start still counts in the
+      // heatmap, and it is listed (labelled) in the recent-sessions table.
+      const closed = sessions.filter((session) => !session.in_progress);
+      const totalSeconds = closed.reduce((sum, session) => sum + session.duration_seconds, 0);
+      const totalSessions = closed.length;
       const averageSeconds = totalSessions ? Math.round(totalSeconds / totalSessions) : 0;
-      const longestSeconds = sessions.reduce((max, session) => Math.max(max, session.duration_seconds), 0);
+      const longestSeconds = closed.reduce((max, session) => Math.max(max, session.duration_seconds), 0);
       const uniqueUsers = [...new Set(sessions.map((session) => session.user_name))];
 
       const dailyMap = new Map();
@@ -503,6 +507,10 @@
       ];
 
       sessions.forEach((session) => {
+        heatmap[session.weekday_index][session.hour] += 1;
+      });
+
+      closed.forEach((session) => {
         const day = dailyMap.get(session.date) || { date: session.date, label: session.date.slice(5), total_seconds: 0, session_count: 0 };
         day.total_seconds += session.duration_seconds;
         day.session_count += 1;
@@ -515,8 +523,6 @@
         user.last_seen = !user.last_seen || session.end_iso > user.last_seen ? session.end_iso : user.last_seen;
         userMap.set(session.user_name, user);
 
-        heatmap[session.weekday_index][session.hour] += 1;
-
         if (session.duration_seconds < 30) buckets[0].count += 1;
         else if (session.duration_seconds <= 120) buckets[1].count += 1;
         else if (session.duration_seconds <= 300) buckets[2].count += 1;
@@ -524,8 +530,21 @@
         else buckets[4].count += 1;
       });
 
+      // Contact-level evidence (last-seen label, regularity score) is computed
+      // once by the exporter; merge it back so the leaderboard shows it.
+      const contactMeta = new Map(dashboardData.users.map((user) => [user.user_name, user]));
       const users = [...userMap.values()]
-        .map((user) => ({ ...user, average_seconds: user.session_count ? Math.round(user.total_seconds / user.session_count) : 0 }))
+        .map((user) => {
+          const meta = contactMeta.get(user.user_name) || {};
+          return {
+            ...user,
+            last_seen_label: meta.last_seen_label ?? null,
+            regularity_score: meta.regularity_score ?? null,
+            presence_count: meta.presence_count ?? 0,
+            active_days: meta.active_days ?? 0,
+            average_seconds: user.session_count ? Math.round(user.total_seconds / user.session_count) : 0,
+          };
+        })
         .sort((left, right) => right.total_seconds - left.total_seconds || left.user_name.localeCompare(right.user_name));
 
       let busiestHour = 0;
@@ -552,7 +571,7 @@
         hourly_heatmap: dashboardData.hourly_heatmap.map((entry, index) => ({ day: entry.day, hours: heatmap[index] })),
         duration_buckets: buckets,
         recent_sessions: [...sessions].sort((left, right) => right.start_iso.localeCompare(left.start_iso)).slice(0, 25),
-        top_sessions: [...sessions].sort((left, right) => right.duration_seconds - left.duration_seconds).slice(0, 10),
+        top_sessions: [...closed].sort((left, right) => right.duration_seconds - left.duration_seconds).slice(0, 10),
       };
     }
 
@@ -706,14 +725,16 @@
           <tbody>
             ${rows.map((session) => {
               const start = splitStamp(session.start_label);
-              const end = splitStamp(session.end_label);
+              const end = session.in_progress
+                ? { date: '', time: 'In progress' }
+                : splitStamp(session.end_label);
               return `
               <tr>
                 <td>${escapeHtml(session.user_name)}</td>
                 <td class="date">${start.date}</td>
                 <td class="time">${start.time}</td>
-                <td class="time">${end.time || escapeHtml(session.end_label)}</td>
-                <td class="time">${formatDuration(session.duration_seconds)}</td>
+                <td class="time">${escapeHtml(end.time)}</td>
+                <td class="time">${session.in_progress ? '—' : formatDuration(session.duration_seconds)}</td>
               </tr>
             `;
             }).join('')}
@@ -796,7 +817,11 @@
 
     function populateFilter() {
       const filter = byId('user-filter');
-      filter.innerHTML = ['<option value="all">All contacts</option>', ...dashboardData.users.map((user) => `<option value="${escapeHtml(user.user_name)}">${escapeHtml(user.user_name)}</option>`)].join('');
+      const contactNames = [...new Set([
+        ...dashboardData.users.map((user) => user.user_name),
+        ...(dashboardData.presence_contacts || []),
+      ])];
+      filter.innerHTML = ['<option value="all">All contacts</option>', ...contactNames.map((name) => `<option value="${escapeHtml(name)}">${escapeHtml(name)}</option>`)].join('');
       filter.addEventListener('change', (event) => {
         state.user = event.target.value;
         const sessions = state.user === 'all'

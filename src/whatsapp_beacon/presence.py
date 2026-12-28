@@ -26,7 +26,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Dict, Optional
+from typing import Dict, Optional, Tuple
 
 # Status kinds emitted by PresenceParser.
 ONLINE = 'online'
@@ -96,22 +96,55 @@ _TYPING_MARKERS = (
 
 _TIME_RE = re.compile(r'(?<!\d)(\d{1,2}):(\d{2})(?!\d)')
 
-# Date layouts tried for "last seen on <DATE> at HH:MM".
-_DATE_FORMATS = (
+# Date layouts tried for "last seen on <DATE> at HH:MM", day-first for the
+# locales that write dates that way. English WhatsApp builds write month-first
+# (US order), so English tries that before day-first.
+_DATE_FORMATS_DAY_FIRST = (
     '%Y-%m-%d',
     '%d/%m/%Y',
-    '%m/%d/%Y',
     '%d-%m-%Y',
+    '%m/%d/%Y',
     '%m-%d-%Y',
     '%d.%m.%Y',
     '%Y/%m/%d',
 )
+_DATE_FORMATS_MONTH_FIRST = (
+    '%Y-%m-%d',
+    '%m/%d/%Y',
+    '%d/%m/%Y',
+    '%m-%d-%Y',
+    '%d-%m-%Y',
+    '%d.%m.%Y',
+    '%Y/%m/%d',
+)
+_MONTH_FIRST_LANGUAGES = ('en',)
+
+# A date written with separators but without a localized introducer (Turkish
+# and Catalan builds have none): "last seen 5/12/2026 at …".
+_BARE_DATE_RE = re.compile(r'[0-9]{1,4}[./\-][0-9]{1,2}[./\-][0-9]{1,4}')
 
 # Localized introducers for "last seen on <DATE> at …" per language.
 _ON_WORDS: Dict[str, Optional[str]] = {
     'en': 'on', 'es': 'el', 'de': 'am', 'fr': 'le',
     'it': 'il', 'pt': 'em', 'tr': None, 'cat': None,
 }
+
+# Localized weekday names, Monday first. A "last seen <weekday>" status
+# anchors to the most recent day with that name, not to today.
+_WEEKDAY_WORDS: Dict[str, tuple] = {
+    'en': ('monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday'),
+    'es': ('lunes', 'martes', 'miércoles', 'jueves', 'viernes', 'sábado', 'domingo'),
+    'de': ('montag', 'dienstag', 'mittwoch', 'donnerstag', 'freitag', 'samstag', 'sonntag'),
+    'fr': ('lundi', 'mardi', 'mercredi', 'jeudi', 'vendredi', 'samedi', 'dimanche'),
+    'it': ('lunedì', 'martedì', 'mercoledì', 'giovedì', 'venerdì', 'sabato', 'domenica'),
+    'pt': ('segunda', 'terça', 'quarta', 'quinta', 'sexta', 'sábado', 'domingo'),
+    'cat': ('dilluns', 'dimarts', 'dimecres', 'dijous', 'divendres', 'dissabte', 'diumenge'),
+    'tr': ('pazartesi', 'salı', 'çarşamba', 'perşembe', 'cuma', 'cumartesi', 'pazar'),
+}
+
+# Meridiem markers tried after the time match, longest first so 'p.m.' wins
+# over a naive 'p' match.
+_MERIDIEM_RE = re.compile(r'\s*(a\.?\s?m\.?|p\.?\s?m\.?|am|pm)\b', re.IGNORECASE)
 
 
 @dataclass
@@ -193,22 +226,37 @@ class PresenceParser:
 
     def _parse_last_seen(self, text: str, lowered: str) -> PresenceSnapshot:
         anchor = self._resolve_anchor(lowered)
-        date_match = self._resolve_on_date(lowered)
+        date_match, explicit_date_seen = self._resolve_on_date(lowered)
         time_match = _TIME_RE.search(text)
 
         if not time_match:
             return PresenceSnapshot(kind=LAST_SEEN, text=text)
 
         hour, minute = int(time_match.group(1)), int(time_match.group(2))
+        # 12-hour builds: "last seen today at 2:32 PM" means 14:32.
+        meridiem = _MERIDIEM_RE.match(text, time_match.end())
+        if meridiem and hour < 13:
+            if meridiem.group(1).lower().startswith('p'):
+                hour += 12 if hour < 12 else 0
+            elif hour == 12:
+                hour = 0
         if hour > 23 or minute > 59:
+            return PresenceSnapshot(kind=LAST_SEEN, text=text)
+
+        # An explicit date we could not understand (unknown order, other
+        # calendar) must not silently become "today": storing a wrong
+        # timestamp is worse than storing none.
+        if explicit_date_seen and date_match is None:
             return PresenceSnapshot(kind=LAST_SEEN, text=text)
 
         base = date_match or anchor
         candidate = base.replace(hour=hour, minute=minute, second=0, microsecond=0)
 
         # "last seen today at 23:00" observed at 07:00 means the clock on the
-        # status refers to the previous day.
-        if candidate > self.now + timedelta(minutes=5):
+        # status refers to the previous day. An explicit date ("last seen on
+        # 12/5/2026") is not relative wording: shifting it a day would invent
+        # a different day, so it is kept as parsed.
+        if date_match is None and candidate > self.now + timedelta(minutes=5):
             candidate -= timedelta(days=1)
 
         return PresenceSnapshot(
@@ -218,32 +266,62 @@ class PresenceParser:
         )
 
     def _resolve_anchor(self, lowered: str) -> datetime:
+        """The day a 'last seen' status refers to, as midnight.
+
+        'yesterday' anchors a day back; a weekday name ('last seen Friday …')
+        anchors to the most recent day with that name, today included.
+        """
         today = self.now.replace(hour=0, minute=0, second=0, microsecond=0)
         if self._yesterday.search(lowered):
             return today - timedelta(days=1)
+
+        # Longest first so Turkish 'cumartesi' (Saturday) wins over 'cuma'
+        # (Friday), which it contains.
+        weekdays = _WEEKDAY_WORDS.get(self.language, _WEEKDAY_WORDS['en'])
+        best_index, best_length = None, 0
+        for index, name in enumerate(weekdays):
+            if len(name) > best_length and name in lowered:
+                best_index, best_length = index, len(name)
+        if best_index is not None:
+            return today - timedelta(days=(today.weekday() - best_index) % 7)
+
         return today
 
-    def _resolve_on_date(self, lowered: str) -> Optional[datetime]:
+    def _resolve_on_date(self, lowered: str) -> Tuple[Optional[datetime], bool]:
         """Extract a concrete date from 'last seen on <DATE> at …'.
 
-        Date layouts vary by locale; a handful of common ones are tried. If no
-        date parses, the day anchor (today/yesterday) or plain today is used.
+        Returns the parsed date (or None) and whether the text carries an
+        explicit date at all — a date that is present but unparseable must
+        not fall back to today.
+
+        Date layouts vary by locale; English builds write month-first (US
+        order), the others day-first. Turkish and Catalan have no localized
+        introducer, so a bare separated date pattern is matched instead.
         """
-        # Find the "on"/localized date introducer, then the digits before the time.
         on_word = _ON_WORDS.get(self.language)
-        if not on_word:
-            return None
-        pattern = re.compile(
-            r'\b' + re.escape(on_word) + r'\s+([0-9]{1,4}[./\-][0-9]{1,2}[./\-][0-9]{1,4})',
-            re.IGNORECASE,
-        )
-        match = pattern.search(lowered)
-        if not match:
-            return None
-        raw_date = match.group(1)
-        for fmt in _DATE_FORMATS:
+        if on_word:
+            pattern = re.compile(
+                r'\b' + re.escape(on_word) + r'\s+([0-9]{1,4}[./\-][0-9]{1,2}[./\-][0-9]{1,4})',
+                re.IGNORECASE,
+            )
+            match = pattern.search(lowered)
+            if not match:
+                # No introducer in the text at all: no explicit date.
+                return None, False
+            raw_date = match.group(1)
+        else:
+            match = _BARE_DATE_RE.search(lowered)
+            if not match:
+                return None, False
+            raw_date = match.group(0)
+
+        if self.language in _MONTH_FIRST_LANGUAGES:
+            formats = _DATE_FORMATS_MONTH_FIRST
+        else:
+            formats = _DATE_FORMATS_DAY_FIRST
+        for fmt in formats:
             try:
-                return datetime.strptime(raw_date, fmt)
+                return datetime.strptime(raw_date, fmt), True
             except ValueError:
                 continue
-        return None
+        return None, True

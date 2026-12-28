@@ -14,12 +14,58 @@ def mock_resolve_chromedriver():
         yield
 
 @pytest.fixture
-def config():
+def config(tmp_path):
     c = Config("nonexistent.yaml")
     c.config['username'] = "Test User"
     c.config['headless'] = True
-    c.config['data_dir'] = "/tmp/data" # Should be mocked usually
+    c.config['data_dir'] = str(tmp_path)  # keep every run's files inside the test's tmp dir
     return c
+
+
+class _FakeResultRow:
+    """A chat-list row: WhatsApp sets the contact name on the title attribute."""
+
+    def __init__(self, title, text=''):
+        self.title = title
+        self.text = text
+        self.clicked = False
+
+    def get_attribute(self, name):
+        return self.title if name == 'title' else ''
+
+    def click(self):
+        self.clicked = True
+
+
+def test_find_user_chat_rejects_similarly_named_contact(config):
+    """Clicking the first generic result row could open the wrong chat.
+
+    Searching 'Maria' must not track 'Mario Rossi'; only an exact name match
+    (title attribute or first text line, case-insensitive) may be clicked.
+    """
+    beacon = WhatsAppBeacon(config)
+    beacon.driver = MagicMock()
+
+    mario, maria = _FakeResultRow('Mario Rossi'), _FakeResultRow('Maria')
+    beacon.driver.find_element.return_value = MagicMock()  # search box found at once
+    beacon.driver.find_elements.return_value = [mario, maria]
+
+    with patch('src.whatsapp_beacon.beacon.time.sleep'):
+        assert beacon.find_user_chat('Maria') is True
+    assert maria.clicked
+    assert not mario.clicked
+
+
+def test_find_user_chat_without_exact_match_does_not_click(config):
+    beacon = WhatsAppBeacon(config)
+    beacon.driver = MagicMock()
+    mario = _FakeResultRow('Mario Rossi')
+    beacon.driver.find_element.return_value = MagicMock()
+    beacon.driver.find_elements.return_value = [mario]
+
+    with patch('src.whatsapp_beacon.beacon.time.sleep'):
+        assert beacon.find_user_chat('Maria') is False
+    assert not mario.clicked
 
 def test_beacon_init(config):
     beacon = WhatsAppBeacon(config)
@@ -51,23 +97,56 @@ def test_whatsapp_login_headless(config, mock_driver, mock_resolve_chromedriver)
 
     driver_instance.get.assert_called_with('https://web.whatsapp.com')
 
-def test_check_online_status_true(config, mock_driver):
+class _FakeSubtitle:
+    """A header subtitle element: visible text plus optional title attribute."""
+
+    def __init__(self, text, title=''):
+        self.text = text
+        self.title = title
+
+    def get_attribute(self, name):
+        return self.title if name == 'title' else ''
+
+
+def test_check_online_status_true(config):
     beacon = WhatsAppBeacon(config)
     beacon.driver = MagicMock()
+    beacon.driver.find_element.return_value = _FakeSubtitle('online')
 
-    # If find_element succeeds, it returns true
-    beacon.driver.find_element.return_value = "Element"
+    assert beacon.check_online_status() is True
 
-    assert beacon.check_online_status("//xpath") is True
 
-def test_check_online_status_false(config, mock_driver):
-    from selenium.common.exceptions import NoSuchElementException
+def test_check_online_status_false(config):
     beacon = WhatsAppBeacon(config)
     beacon.driver = MagicMock()
+    beacon.driver.find_element.return_value = _FakeSubtitle('last seen today at 14:32')
 
-    beacon.driver.find_element.side_effect = NoSuchElementException("msg")
+    assert beacon.check_online_status() is False
 
-    assert beacon.check_online_status("//xpath") is False
+
+def test_german_last_seen_text_is_not_online(config):
+    """'zuletzt online heute um 14:32' contains the word 'online' but is not online.
+
+    The previous XPath matched any span title containing 'online' anywhere on
+    the page, so an offline German contact (or any chat titled 'Online Shop')
+    opened false online sessions.
+    """
+    config.config['language'] = 'de'
+    beacon = WhatsAppBeacon(config)
+    beacon.driver = MagicMock()
+    beacon.driver.find_element.return_value = _FakeSubtitle('zuletzt online heute um 14:32')
+
+    assert beacon.check_online_status() is False
+
+
+def test_contact_name_is_not_recorded_as_presence(config):
+    """The header fallback can match the name span; it must not become evidence."""
+    from src.whatsapp_beacon.beacon import WhatsAppBeacon
+    beacon = WhatsAppBeacon(config)
+    beacon.driver = MagicMock()
+    beacon.driver.find_element.return_value = _FakeSubtitle('Maria')
+
+    assert beacon._read_status_text('Maria') == ''
 
 def test_resolve_chromedriver_explicit_path(config, tmp_path):
     """Config chrome_driver_path takes priority when the file exists."""

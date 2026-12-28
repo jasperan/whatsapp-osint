@@ -9,7 +9,7 @@ import pytest
 @pytest.mark.unit
 def test_pytest_is_installed():
     """Verify pytest is properly installed."""
-    assert 'pytest' in sys.modules or True  # pytest is running this test
+    assert 'pytest' in sys.modules
 
 
 @pytest.mark.unit
@@ -88,16 +88,6 @@ def test_packaging_configuration():
 
     readme_content = readme_path.read_text()
     assert 'pypi/v/whatsapp-osint' in readme_content
-
-
-@pytest.mark.slow
-def test_slow_marker():
-    """Verify the slow marker works correctly."""
-    import time
-    start = time.time()
-    time.sleep(0.1)  # Simulate slow test
-    duration = time.time() - start
-    assert duration >= 0.1
 
 
 @pytest.mark.unit
