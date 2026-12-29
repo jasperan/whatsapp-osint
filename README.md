@@ -25,6 +25,17 @@ listed, not counted. |
 ![License](https://img.shields.io/badge/license-MIT-blue.svg)
 ![Python](https://img.shields.io/badge/python-3.10%2B-blue)
 
+## About the author
+
+Built by [Nacho Martinez](https://jasperan.github.io), AI engineer and co-instructor of two
+[DeepLearning.AI](https://www.deeplearning.ai/courses/building-adaptive-ai-agents) courses on AI agents.
+[Follow @jasperan on GitHub](https://github.com/jasperan) for new open-source projects, or try:
+
+- [After Hours](https://github.com/jasperan/omp-agent-sim): a live pixel-art office for your coding agents ([demo](https://jasperan.github.io/omp-agent-sim/demo/))
+- [Agent Reasoning](https://github.com/jasperan/agent-reasoning): reasoning strategies for open-source LLMs, from chain of thought to tree search
+
+## Compatibility
+
 The tracker reads WhatsApp Web's DOM, which WhatsApp changes without notice.
 When a selector breaks, the XPath candidate lists to update live in
 `src/whatsapp_beacon/beacon.py`. Only Chrome/Chromium is supported.
